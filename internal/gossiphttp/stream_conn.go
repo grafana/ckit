@@ -38,6 +38,23 @@ type packetsClientConn struct {
 	writeMut sync.Mutex
 }
 
+func newPacketsClientConn(cli streamClient, onClose func(), m *metrics, localAddr, remoteAddr net.Addr) *packetsClientConn {
+	return &packetsClientConn{
+		cli:     cli,
+		onClose: onClose,
+		closed:  make(chan struct{}),
+		metrics: m,
+
+		localAddr:  localAddr,
+		remoteAddr: remoteAddr,
+
+		readCnd: sync.NewCond(&sync.Mutex{}),
+		// Buffered so that the cli reader can hand over a message before
+		// waking up a reader sleeping in readCnd.Wait.
+		readMessages: make(chan readResult, 1),
+	}
+}
+
 type readResult struct {
 	Message []byte
 	Error   error
@@ -59,7 +76,6 @@ func (c *packetsClientConn) Read(b []byte) (n int, err error) {
 
 			for {
 				msg, err := c.cli.Recv()
-				c.readCnd.Broadcast() // Wake up sleeping goroutines.
 
 				res := readResult{Message: msg, Error: err}
 				select {
@@ -67,6 +83,14 @@ func (c *packetsClientConn) Read(b []byte) (n int, err error) {
 				case <-c.closed:
 					return
 				}
+
+				// Wake up sleeping goroutines only once the message can be
+				// received. Holding the lock guarantees that a reader is either
+				// still before its check of readMessages, and will see the
+				// message, or already in readCnd.Wait, and will be woken up.
+				c.readCnd.L.Lock()
+				c.readCnd.Broadcast()
+				c.readCnd.L.Unlock()
 
 				if err != nil {
 					return

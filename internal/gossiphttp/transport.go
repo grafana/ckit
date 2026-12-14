@@ -380,9 +380,6 @@ func (t *Transport) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	waitClosed := make(chan struct{})
 
-	var readMut sync.Mutex
-	readCnd := sync.NewCond(&readMut)
-
 	t.metrics.openStreams.Inc()
 	defer t.metrics.openStreams.Dec()
 
@@ -391,18 +388,13 @@ func (t *Transport) handleStream(w http.ResponseWriter, r *http.Request) {
 		w: &flushWriter{w: w, f: flusher},
 	}
 
-	conn := &packetsClientConn{
-		cli:     packetsClient,
-		onClose: func() { close(waitClosed) },
-		closed:  make(chan struct{}),
-		metrics: t.metrics,
-
-		localAddr:  t.localAddr,
-		remoteAddr: parseRemoteAddr(r.RemoteAddr),
-
-		readCnd:      readCnd,
-		readMessages: make(chan readResult),
-	}
+	conn := newPacketsClientConn(
+		packetsClient,
+		func() { close(waitClosed) },
+		t.metrics,
+		t.localAddr,
+		parseRemoteAddr(r.RemoteAddr),
+	)
 
 	t.streamCh <- conn
 	<-waitClosed
@@ -492,9 +484,6 @@ func (t *Transport) DialTimeout(addr string, timeout time.Duration) (net.Conn, e
 		scheme = "https"
 	}
 
-	var readMut sync.Mutex
-	readCnd := sync.NewCond(&readMut)
-
 	pr, pw := io.Pipe()
 
 	req := &http.Request{
@@ -528,24 +517,13 @@ func (t *Transport) DialTimeout(addr string, timeout time.Duration) (net.Conn, e
 		w: pw,
 	}
 
-	return &packetsClientConn{
-		cli: packetsClient,
-
-		onClose: func() {
-			t.metrics.openStreams.Dec()
-			if cancel != nil {
-				cancel()
-			}
-		},
-		closed:  make(chan struct{}),
-		metrics: t.metrics,
-
-		localAddr:  t.localAddr,
-		remoteAddr: parseRemoteAddr(addr),
-
-		readCnd:      readCnd,
-		readMessages: make(chan readResult),
-	}, nil
+	onClose := func() {
+		t.metrics.openStreams.Dec()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	return newPacketsClientConn(packetsClient, onClose, t.metrics, t.localAddr, parseRemoteAddr(addr)), nil
 }
 
 // StreamCh returns a channel of bidirectional communication channels opened by
