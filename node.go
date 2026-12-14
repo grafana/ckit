@@ -340,8 +340,7 @@ func (n *Node) Stop() error {
 		level.Error(n.log).Log("msg", "failed to broadcast leave message to cluster", "err", err)
 	}
 
-	// Leave returns once the leave message is handed to the transport, which
-	// only queues it. Shutdown discards the queue, so send it first.
+	// Flush() the transport to make sure our leave message is actually sent before we Shutdown().
 	if err := n.transport.Flush(ctx); err != nil {
 		level.Error(n.log).Log("msg", "failed to send leave message to cluster", "err", err)
 	}
