@@ -106,6 +106,8 @@ type Node struct {
 	stateMut   sync.RWMutex
 	localState peer.State
 
+	transport *gossiphttp.Transport
+
 	shutdownMut sync.Mutex
 	runCancel   context.CancelFunc
 	stopped     bool
@@ -204,6 +206,7 @@ func NewNode(cli *http.Client, cfg Config) (*Node, error) {
 
 		baseRoute: baseRoute,
 		handler:   handler,
+		transport: httpTransport,
 	}
 
 	nd := &nodeDelegate{Node: n}
@@ -330,8 +333,16 @@ func (n *Node) Stop() error {
 
 	// TODO(rfratto): configurable leave timeout
 	leaveTimeout := time.Second * 5
+	ctx, cancel := context.WithTimeout(context.Background(), leaveTimeout)
+	defer cancel()
+
 	if err := n.ml.Leave(leaveTimeout); err != nil {
 		level.Error(n.log).Log("msg", "failed to broadcast leave message to cluster", "err", err)
+	}
+
+	// Flush() the transport to make sure our leave message is actually sent before we Shutdown().
+	if err := n.transport.Flush(ctx); err != nil {
+		level.Error(n.log).Log("msg", "failed to send leave message to cluster", "err", err)
 	}
 	return n.ml.Shutdown()
 }
