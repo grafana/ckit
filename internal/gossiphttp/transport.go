@@ -260,10 +260,14 @@ func (t *Transport) run(ctx context.Context) {
 			// can help minimize latency. grafana/dskit permits for 3 workers by default,
 			// but to tolerate unhealthy peers we should probably allow for twice the
 			// number of gossip peers.
-			pkt := v.(*outPacket)
-			t.metrics.packetTxTotal.Inc()
-			t.metrics.packetTxBytesTotal.Add(float64(len(pkt.Data)))
-			t.writeToSync(pkt.Data, pkt.Addr)
+			switch v := v.(type) {
+			case *outPacket:
+				t.metrics.packetTxTotal.Inc()
+				t.metrics.packetTxBytesTotal.Add(float64(len(v.Data)))
+				t.writeToSync(v.Data, v.Addr)
+			case *flushMarker:
+				close(v.done)
+			}
 		}
 	}()
 
@@ -447,6 +451,26 @@ type outPacket struct {
 func (t *Transport) WriteTo(b []byte, addr string) (time.Time, error) {
 	t.outPacketQueue.Enqueue(&outPacket{Data: b, Addr: addr})
 	return time.Now(), nil
+}
+
+// flushMarker is queued by Flush, done is closed once every packet queued
+// before it has been sent.
+type flushMarker struct {
+	done chan struct{}
+}
+
+// Flush blocks until every packet queued before the call has been sent, or
+// until ctx is done.
+func (t *Transport) Flush(ctx context.Context) error {
+	marker := &flushMarker{done: make(chan struct{})}
+	t.outPacketQueue.Enqueue(marker)
+
+	select {
+	case <-marker.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // PacketCh returns a channel of packets received from remote peers.
